@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>klypr</title>
+<link rel="icon" href="data:,">
+<style nonce="__NONCE__">
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#eef1f2, #14191b);
+    --panel: light-dark(#fff, #1d2427);
+    --line: light-dark(#cbd3d6, #364146);
+    --text: light-dark(#182024, #e6ecee);
+    --muted: light-dark(#56646a, #98a6ac);
+    --wave: light-dark(#9caab0, #56656c);
+    --accent: light-dark(#b3204d, #ff6f91);
+    --on-accent: light-dark(#fff, #2a0611);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 28px 20px; display: grid; gap: 18px; }
+  h1 { margin: 0; font-size: 20px; font-weight: 650; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .grow { flex: 1 1 220px; min-width: 0; }
+  input, button { font: inherit; color: inherit; }
+  input[type=text], input[type=number] { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; }
+  input[type=number] { width: 88px; font-variant-numeric: tabular-nums; }
+  input[type=checkbox] { accent-color: var(--accent); width: 16px; height: 16px; margin: 0; }
+  button { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 7px 14px; cursor: pointer; }
+  button:hover:enabled { border-color: var(--muted); }
+  button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  label { display: inline-flex; align-items: center; gap: 7px; }
+  .pair { display: inline-flex; gap: 8px; }
+  .muted, .unit { color: var(--muted); }
+  #empty { border: 2px dashed var(--line); border-radius: 10px; padding: 64px 20px; text-align: center; color: var(--muted); }
+  body.drag #empty, body.drag #wave { border-color: var(--accent); }
+  #wave { display: block; width: 100%; height: 220px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; touch-action: none; }
+  #editor { display: grid; gap: 14px; }
+  .settings { gap: 12px 26px; padding: 14px 0; border-block: 1px solid var(--line); }
+  #status { min-height: 1.45em; margin: 0; overflow-wrap: anywhere; }
+  #status.error { color: var(--accent); font-weight: 600; }
+  kbd { font: 12px Consolas, monospace; border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; margin-left: 6px; opacity: .75; }
+</style>
+</head>
+<body>
+<main>
+  <h1>klypr</h1>
+
+  <form id="linkForm" class="row">
+    <input id="link" class="grow" type="text" placeholder="Paste a YouTube link" aria-label="YouTube link" autocomplete="off" spellcheck="false">
+    <button id="loadBtn">Load</button>
+    <button id="pickBtn" type="button">Choose file…</button>
+    <input id="file" type="file" accept="audio/*,video/*" hidden>
+  </form>
+
+  <p id="status" role="status"></p>
+
+  <div id="empty">Paste a link above, or drop an audio file anywhere on this page.</div>
+
+  <section id="editor" hidden>
+    <canvas id="wave" role="img" aria-label="Waveform. Use the Start and End fields to set the selection by keyboard."></canvas>
+
+    <div class="row">
+      <label>Start <input id="start" type="number" min="0" step="0.01"></label>
+      <label>End <input id="end" type="number" min="0" step="0.01"></label>
+      <span class="unit">seconds</span>
+      <span class="grow"></span>
+      <button id="zoomSel" type="button">Zoom to selection</button>
+      <button id="zoomAll" type="button">Show all</button>
+    </div>
+    <div class="muted">Drag a handle to adjust, or drag elsewhere to select again. Scroll to zoom, Shift+scroll to move.</div>
+
+    <div class="row settings">
+      <label>Fade in <input id="fadeIn" type="number" min="0" max="5000" step="5"> <span class="unit">ms</span></label>
+      <label>Fade out <input id="fadeOut" type="number" min="0" max="5000" step="5"> <span class="unit">ms</span></label>
+      <span class="pair"><label><input id="trim" type="checkbox"> Trim silence below</label>
+      <label><input id="threshold" type="number" min="-90" max="-10" aria-label="Silence threshold in dB"> <span class="unit">dB</span></label></span>
+      <span class="pair"><label><input id="level" type="checkbox"> Even out volume to</label>
+      <label><input id="target" type="number" min="-40" max="-8" aria-label="Target loudness in LUFS"> <span class="unit">LUFS</span></label></span>
+    </div>
+
+    <form id="saveForm" class="row">
+      <button id="playBtn" type="button">Preview<kbd>Space</kbd></button>
+      <input id="name" class="grow" type="text" maxlength="100" placeholder="Clip name" aria-label="Clip name" autocomplete="off">
+      <button id="saveBtn" class="main">Save mp3</button>
+    </form>
+  </section>
+
+  <form id="folderForm" class="row">
+    <label class="grow">Save to <input id="folder" class="grow" type="text" autocomplete="off" spellcheck="false"></label>
+    <button>Change folder</button>
+  </form>
+</main>
+
+<script nonce="__NONCE__">
+"use strict";
+const TOKEN = "__TOKEN__";
+const $ = id => document.getElementById(id);
+const canvas = $("wave"), g = canvas.getContext("2d"), audio = new Audio();
+const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+let src = null;               // {id, duration, peaksPerSec}
+let peaks = new Int8Array();  // min, max, min, max, ...
+let sel = [0, 0], view = [0, 1];
+let clip = null;              // the preview loaded in the player: {start, end, ...}
+let latest = null;            // newest render, maybe still running: {key, promise}
+let busy = false;
+
+// ---------- server ----------
+
+async function api(path, body, headers = {}) {
+  const opts = { headers: { "X-Klypr-Token": TOKEN, ...headers } };
+  if (body !== undefined) {
+    opts.method = "POST";
+    opts.body = body instanceof Blob ? body : JSON.stringify(body);
+  }
+  let res;
+  try { res = await fetch(path, opts); }
+  catch { throw new Error("Can't reach klypr. Is it still running?"); }
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Something went wrong.");
+  return res;
+}
+
+function say(text, error = false) {
+  $("status").textContent = text;
+  $("status").className = error ? "error" : "";
+}
+
+// Runs one job at a time, with the buttons disabled and errors shown.
+async function job(message, work) {
+  if (busy) return;
+  busy = true;
+  for (const id of ["loadBtn", "pickBtn", "saveBtn", "playBtn"]) $(id).disabled = true;
+  say(message);
+  try { await work(); }
+  catch (e) { say(e.message, true); }
+  busy = false;
+  for (const id of ["loadBtn", "pickBtn", "saveBtn", "playBtn"]) $(id).disabled = false;
+  prerender();
+}
+
+// ---------- loading ----------
+
+async function open(res) {
+  const info = await res.json();
+  const data = new Int8Array(await (await api("/api/peaks")).arrayBuffer());
+  audio.pause();
+  src = info; peaks = data; clip = latest = null;
+  view = [0, src.duration];
+  $("empty").hidden = true;
+  $("editor").hidden = false;
+  $("name").value = src.name;
+  setSel(src.start, src.start + Math.min(3, src.duration - src.start));
+  if (src.start) zoomToSel();
+  document.activeElement.blur();   // so Space previews straight away
+  say("");
+}
+
+const loadFile = file => file && job(`Reading ${file.name}…`, async () => {
+  if (file.size > 2 ** 30) throw new Error("The file is larger than 1 GB.");
+  await open(await api("/api/upload", file.slice(), { "X-Filename": encodeURIComponent(file.name) }));
+});
+
+$("linkForm").onsubmit = e => {
+  e.preventDefault();
+  const link = $("link").value.trim();
+  if (link) job("Downloading…", async () => open(await api("/api/youtube", { link })));
+};
+$("pickBtn").onclick = () => $("file").click();
+$("file").onchange = e => { loadFile(e.target.files[0]); e.target.value = ""; };
+
+addEventListener("dragover", e => { e.preventDefault(); document.body.classList.add("drag"); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) document.body.classList.remove("drag"); });
+addEventListener("drop", e => {
+  document.body.classList.remove("drag");
+  if (!e.dataTransfer.files.length) return;   // let dropped text land in fields
+  e.preventDefault();
+  loadFile(e.dataTransfer.files[0]);
+});
+
+// ---------- settings ----------
+
+const DEFAULTS = { fadeIn: 10, fadeOut: 50, trim: true, threshold: -50, level: true, target: -16 };
+let saved = {};
+try { saved = JSON.parse(localStorage.klypr) || {}; } catch {}
+for (const [id, def] of Object.entries(DEFAULTS)) {
+  const el = $(id), prop = typeof def === "boolean" ? "checked" : "value";
+  el[prop] = saved[id] ?? def;
+  el.addEventListener("change", () => {
+    if (prop === "value") {
+      el.value = el.value === "" ? def : clamp(+el.value, +el.min, +el.max);
+    }
+    localStorage.klypr = JSON.stringify(settings());
+    prerender();
+  });
+}
+function settings() {
+  const out = {};
+  for (const [id, def] of Object.entries(DEFAULTS))
+    out[id] = typeof def === "boolean" ? $(id).checked : $(id).value === "" ? def : +$(id).value;
+  return out;
+}
+
+// ---------- selection and view ----------
+
+function setSel(a, b) {
+  const round = t => Math.round(clamp(t, 0, src.duration) * 1000) / 1000;
+  sel = [round(Math.min(a, b)), round(Math.max(a, b))];
+  $("start").value = sel[0];
+  $("end").value = sel[1];
+  draw();
+  prerender();
+}
+function setView(a, b) {
+  const span = clamp(b - a, Math.min(0.1, src.duration), src.duration);
+  a = clamp(a, 0, src.duration - span);
+  view = [a, a + span];
+  draw();
+}
+function zoomToSel() {
+  const pad = Math.max((sel[1] - sel[0]) * 0.25, 0.05);
+  setView(sel[0] - pad, sel[1] + pad);
+}
+for (const id of ["start", "end"]) $(id).onchange = () => setSel(+$("start").value, +$("end").value);
+$("zoomSel").onclick = zoomToSel;
+$("zoomAll").onclick = () => setView(0, src.duration);
+
+const toX = t => (t - view[0]) / (view[1] - view[0]) * canvas.clientWidth;
+const toT = x => view[0] + x / canvas.clientWidth * (view[1] - view[0]);
+const mouseX = e => e.clientX - canvas.getBoundingClientRect().left - canvas.clientLeft;
+
+// Which handle is under the pointer: 0, 1 or -1.
+function handleAt(x) {
+  const d = sel.map(t => Math.abs(toX(t) - x));
+  const near = d[0] === d[1] ? (x < toX(sel[0]) ? 0 : 1) : d[0] < d[1] ? 0 : 1;
+  return d[near] <= 9 ? near : -1;
+}
+
+let drag = null;   // {x, fixed, offset, moved}
+canvas.onpointerdown = e => {
+  if (e.button || !src) return;
+  document.activeElement.blur();
+  canvas.setPointerCapture(e.pointerId);
+  const x = mouseX(e), h = handleAt(x);
+  drag = h >= 0 ? { x, fixed: sel[1 - h], offset: toX(sel[h]) - x, moved: false }
+                : { x, fixed: toT(x), offset: 0, moved: false };
+};
+canvas.onpointermove = e => {
+  const x = mouseX(e);
+  if (!drag) { canvas.style.cursor = handleAt(x) >= 0 ? "ew-resize" : "crosshair"; return; }
+  if (!drag.moved && Math.abs(x - drag.x) < 3) return;
+  drag.moved = true;
+  setSel(drag.fixed, toT(clamp(x + drag.offset, 0, canvas.clientWidth)));
+};
+canvas.onpointerup = canvas.onpointercancel = () => { drag = null; prerender(); };
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  const span = view[1] - view[0];
+  const px = e.deltaMode === 1 ? 33 : 1;
+  if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+    const by = (e.deltaX || e.deltaY) * px / canvas.clientWidth * span;
+    setView(view[0] + by, view[1] + by);
+  } else {
+    const t = toT(mouseX(e)), k = Math.exp(clamp(e.deltaY * px, -200, 200) * 0.002);
+    const next = clamp(span * k, Math.min(0.1, src.duration), src.duration);
+    const a = t - (t - view[0]) * next / span;
+    setView(a, a + next);
+  }
+}, { passive: false });
+
+// ---------- drawing ----------
+
+let queued = false;
+function draw() {
+  if (!queued) { queued = true; requestAnimationFrame(paint); }
+}
+function clock(t, step) {
+  const digits = step < 0.1 ? 2 : step < 1 ? 1 : 0;
+  const m = Math.floor(t / 60 + 1e-9), s = Math.max(0, t - m * 60);
+  return `${m}:${s.toFixed(digits).padStart(digits ? digits + 3 : 2, "0")}`;
+}
+function paint() {
+  queued = false;
+  const w = canvas.clientWidth, h = canvas.clientHeight, dpr = devicePixelRatio || 1;
+  if (!src || !w) return;
+  if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+  }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const css = getComputedStyle(canvas), colour = {};
+  // Resolve the light-dark() colours through a real property.
+  for (const c of ["wave", "accent", "muted"]) {
+    canvas.style.color = `var(--${c})`;
+    colour[c] = css.color;
+  }
+
+  const top = 22, mid = top + (h - top) / 2, half = (h - top) / 2 - 8;
+  const [x0, x1] = sel.map(toX);
+  g.fillStyle = colour.accent;
+  g.globalAlpha = 0.12;
+  g.fillRect(x0, top, x1 - x0, h - top);
+  g.globalAlpha = 1;
+
+  const count = peaks.length / 2;
+  for (let x = 0; x < w; x++) {
+    const a = clamp(Math.floor(toT(x) * src.peaksPerSec), 0, count - 1);
+    const b = clamp(Math.ceil(toT(x + 1) * src.peaksPerSec), a + 1, count);
+    let lo = 127, hi = -128;
+    for (let i = a; i < b; i++) {
+      if (peaks[2 * i] < lo) lo = peaks[2 * i];
+      if (peaks[2 * i + 1] > hi) hi = peaks[2 * i + 1];
+    }
+    const y = mid - hi / 128 * half;
+    g.fillStyle = x >= x0 && x <= x1 ? colour.accent : colour.wave;
+    g.fillRect(x, y, 1, Math.max(1, (hi - lo) / 128 * half));
+  }
+
+  const span = view[1] - view[0];
+  const step = [.01, .02, .05, .1, .2, .5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600]
+    .find(s => s / span * w >= 70) || 3600;
+  g.fillStyle = colour.muted;
+  g.font = '12px "Segoe UI", sans-serif';
+  for (let i = Math.ceil(view[0] / step); i * step <= view[1]; i++) {
+    const x = toX(i * step);
+    g.fillRect(x, top - 5, 1, 5);
+    g.fillText(clock(i * step, step), x + 4, 14);
+  }
+
+  g.fillStyle = colour.accent;
+  for (const x of [x0, x1]) {
+    g.fillRect(x - 1, top, 2, h - top);
+    g.beginPath();
+    g.roundRect(x - 5, mid - 18, 10, 36, 4);
+    g.fill();
+  }
+
+  if (!audio.paused && clip) {
+    g.fillStyle = colour.muted;
+    g.fillRect(toX(clip.start + audio.currentTime) - 1, top, 2, h - top);
+    draw();
+  }
+}
+new ResizeObserver(draw).observe(canvas);
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+
+// ---------- preview and save ----------
+
+const request = () => ({ id: src.id, start: sel[0], end: sel[1], ...settings() });
+
+// Ask for the current selection, reusing the newest render if nothing changed.
+function render() {
+  const body = request(), key = JSON.stringify(body);
+  if (latest?.key === key) return latest.promise;
+  const mine = latest = { key };
+  mine.promise = (async () => {
+    const res = await api("/api/preview", body);
+    const info = JSON.parse(res.headers.get("X-Clip-Info"));
+    return { ...info, body, blob: await res.blob() };
+  })();
+  mine.promise.catch(() => { if (latest === mine) latest = null; });   // allow a retry
+  return mine.promise;
+}
+
+// Once things settle, render in the background so Space can play at once.
+let timer;
+function prerender() {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    const length = sel[1] - sel[0];
+    if (src && !busy && !drag && length >= 0.02 && length <= 60)
+      render().catch(() => {});   // Space will show any error
+  }, 200);
+}
+
+async function preview() {
+  if (!src || busy) return;
+  if (!audio.paused) { audio.pause(); return; }
+  await job("Rendering…", async () => {
+    const info = await render(), body = info.body;
+    if (clip !== info) {
+      if (audio.src) URL.revokeObjectURL(audio.src);
+      audio.src = URL.createObjectURL(info.blob);
+      clip = info;
+    }
+    audio.currentTime = 0;
+    const cut = body.end - body.start - (info.end - info.start);
+    say([`${(info.end - info.start).toFixed(2)} s`,
+         cut > 0.005 && `${cut.toFixed(2)} s of silence trimmed`,
+         body.level && `volume ${info.gain < 0 ? "−" : "+"}${Math.abs(info.gain)} dB`]
+        .filter(Boolean).join(", "));
+    await audio.play();
+  });
+}
+audio.onplay = audio.onpause = audio.onended = () => {
+  $("playBtn").firstChild.data = audio.paused ? "Preview" : "Stop";
+  draw();
+};
+$("playBtn").onclick = preview;
+
+addEventListener("keydown", e => {
+  const el = e.target;
+  if (e.key === "Escape" && el.matches("input")) return el.blur();
+  if (e.code !== "Space" || e.ctrlKey || e.altKey || e.metaKey) return;
+  // Leave Space alone where it types a character or presses a focused control.
+  if (el.matches("input[type=text], input[type=checkbox], button")) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  if (el.matches("input")) el.blur();   // commits a half-typed number first
+  preview();
+});
+// After a mouse click, drop focus so Space goes back to previewing.
+addEventListener("click", e => {
+  if (e.detail && e.target.closest("button, input[type=checkbox], label"))
+    if (document.activeElement.matches("button, input[type=checkbox]")) document.activeElement.blur();
+});
+
+$("saveForm").onsubmit = e => {
+  e.preventDefault();
+  if (src) job("Saving…", async () => {
+    const r = await (await api("/api/save", { ...request(), name: $("name").value })).json();
+    say(`Saved ${r.file} to ${r.folder}`);
+  });
+};
+
+$("folderForm").onsubmit = e => {
+  e.preventDefault();
+  job("", async () => {
+    $("folder").value = (await (await api("/api/folder", { folder: $("folder").value })).json()).folder;
+    say(`Clips will be saved to ${$("folder").value}`);
+  });
+};
+api("/api/folder").then(r => r.json()).then(r => { $("folder").value = r.folder; }, e => say(e.message, true));
+</script>
+</body>
+</html>
