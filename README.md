@@ -27,3 +27,7 @@ By default, klypr trims silence from both ends, evens out the volume between cli
 - Listens on 127.0.0.1 only, and rejects requests from other websites.
 - The page can only trigger a fixed list of actions.
 - Programs are run with argument lists, never through a shell.
+
+## License
+
+[MIT](LICENSE)
